@@ -324,7 +324,7 @@ struct DeviceOverviewView: View {
                     tint: .indigo,
                     label: "Mac 温度",
                     trailingTag: nil,
-                    value: thermal.map { "\(Int($0.activeMetricEmaC.rounded()))°C" } ?? "--°C",
+                    value: thermal.map { "\(Int($0.activeMetricRawC.rounded()))°C" } ?? "--°C",
                     subtitle: thermal.map {
                         "CPU \(Int($0.cpuPeakC.rounded()))° · GPU \(Int($0.gpuPeakC.rounded()))°"
                     } ?? "正在监测",

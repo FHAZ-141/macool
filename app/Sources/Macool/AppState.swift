@@ -516,6 +516,7 @@ final class AppState: ObservableObject {
     private let controlQueue = DispatchQueue(label: "io.github.ximmmi.macool.control", qos: .utility)
     private let includeDiagnosticsKeysFlag = AtomicBoolBox(false)
     private var controlTimer: DispatchSourceTimer?
+    private var backgroundActivity: NSObjectProtocol?
     private var currentControlSchedule: ControlLoopSchedule = .paused
     private var isMainWindowOpen: Bool = false
     private var isMenuBarPopoverOpen: Bool = false
@@ -1689,7 +1690,7 @@ final class AppState: ObservableObject {
         }
 
         if isMainWindowOpen || isMenuBarPopoverOpen {
-            return .activeWithSMC(intervalSeconds: 2.0, leewayMs: 400)
+            return .activeWithSMC(intervalSeconds: 2.0, leewayMs: 250)
         }
 
         let state = connectionState ?? bleManager.connectionState
@@ -1700,7 +1701,7 @@ final class AppState: ObservableObject {
 
         switch activeControlStyle {
         case .auto:
-            return .activeWithSMC(intervalSeconds: 3.5, leewayMs: 1000)
+            return .activeWithSMC(intervalSeconds: 2.0, leewayMs: 250)
         case .manual:
             if antiCondensationEnabled {
                 return .backgroundManualSafetyOnly(intervalSeconds: 10.0, leewayMs: 2500)
@@ -1727,9 +1728,19 @@ final class AppState: ObservableObject {
 
         switch desired {
         case .paused:
+            if let activity = backgroundActivity {
+                ProcessInfo.processInfo.endActivity(activity)
+                backgroundActivity = nil
+            }
             return
 
         case let .activeWithSMC(intervalSeconds, leewayMs):
+            if backgroundActivity == nil {
+                backgroundActivity = ProcessInfo.processInfo.beginActivity(
+                    options: [.userInitiatedAllowingIdleSystemSleep],
+                    reason: "Macool background closed-loop thermal control"
+                )
+            }
             let timer = DispatchSource.makeTimerSource(flags: [], queue: controlQueue)
             timer.schedule(
                 deadline: .now() + intervalSeconds,
@@ -1749,6 +1760,12 @@ final class AppState: ObservableObject {
             controlTimer = timer
 
         case let .backgroundManualSafetyOnly(intervalSeconds, leewayMs):
+            if backgroundActivity == nil {
+                backgroundActivity = ProcessInfo.processInfo.beginActivity(
+                    options: [.userInitiatedAllowingIdleSystemSleep],
+                    reason: "Macool background condensation safety monitoring"
+                )
+            }
             let timer = DispatchSource.makeTimerSource(flags: [], queue: controlQueue)
             timer.schedule(
                 deadline: .now() + intervalSeconds,
