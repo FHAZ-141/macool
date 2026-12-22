@@ -45,6 +45,7 @@ public enum ThermalMetricMode: String, CaseIterable, Codable, Equatable, Hashabl
 public enum ThermalSource: String, Sendable, Codable, Equatable {
     case appleSMC = "AppleSMC"
     case iohid = "IOHID"
+    case sm8750Thermal = "Sm8750Thermal"
     case thermalStateFallback = "ProcessInfo.thermalState"
 }
 
@@ -101,12 +102,14 @@ public struct ThermalSnapshot: Sendable, Equatable {
     }
 }
 
-/// Non-root Mac thermal monitor preferring `AppleSMC` with lazy `IOHIDEventSystemClient` and `ProcessInfo.thermalState` fallbacks.
+/// Non-root Mac thermal monitor preferring `AppleSMC` with lazy `IOHIDEventSystemClient`, `Sm8750Thermal`, and `ProcessInfo.thermalState` fallbacks.
 public final class ThermalMonitor: @unchecked Sendable {
     private let lock = NSLock()
     private let smcSensor: AppleSMCSensor?
     private var hidSensor: IOHIDThermalSensor?
+    private var sm8750Sensor: Sm8750ThermalSensor?
     private var didAttemptLazyHIDInit: Bool
+    private var didAttemptLazySm8750Init: Bool
     private var emaAlpha: Double
     private var metricMode: ThermalMetricMode
     private var previousCompositeEmaC: Double?
@@ -120,9 +123,13 @@ public final class ThermalMonitor: @unchecked Sendable {
         if smc == nil {
             self.hidSensor = IOHIDThermalSensor()
             self.didAttemptLazyHIDInit = true
+            self.sm8750Sensor = Sm8750ThermalSensor()
+            self.didAttemptLazySm8750Init = true
         } else {
             self.hidSensor = nil
             self.didAttemptLazyHIDInit = false
+            self.sm8750Sensor = nil
+            self.didAttemptLazySm8750Init = false
         }
     }
 
@@ -179,6 +186,16 @@ public final class ThermalMonitor: @unchecked Sendable {
 
         if let hid = hidSensor?.read(),
            let snapshot = makeHIDSnapshot(hid, now: now) {
+            return snapshot
+        }
+
+        if !didAttemptLazySm8750Init {
+            didAttemptLazySm8750Init = true
+            sm8750Sensor = Sm8750ThermalSensor()
+        }
+
+        if let sm8750 = sm8750Sensor?.read(includeDiagnosticsKeys: includeDiagnosticsKeys),
+           let snapshot = makeSm8750Snapshot(sm8750, now: now) {
             return snapshot
         }
 
@@ -260,6 +277,49 @@ public final class ThermalMonitor: @unchecked Sendable {
             batteryC: Self.mean(readings.batteryTemps),
             systemPowerW: nil,
             source: .iohid,
+            sensorCount: readings.sensorCount,
+            pollDurationMs: readings.pollDurationMs,
+            timestamp: now
+        )
+    }
+
+    private func makeSm8750Snapshot(_ readings: Sm8750ThermalReadings, now: Date) -> ThermalSnapshot? {
+        let pPeak = readings.cpuPCoreTemps.max()
+        let gPeak = readings.gpuTemps.max()
+        let eMean = Self.mean(readings.cpuECoreTemps)
+
+        guard let resolvedCPU = pPeak ?? eMean ?? gPeak else {
+            return nil
+        }
+        let resolvedGPU = gPeak ?? pPeak ?? resolvedCPU
+        let resolvedECore = eMean ?? pPeak ?? resolvedCPU
+
+        let compositeRaw = ThermalMetricMode.composite.selectTemperature(
+            cpuPeakC: resolvedCPU,
+            gpuPeakC: resolvedGPU,
+            cpuECoreMeanC: resolvedECore
+        )
+        let activeRaw = metricMode.selectTemperature(
+            cpuPeakC: resolvedCPU,
+            gpuPeakC: resolvedGPU,
+            cpuECoreMeanC: resolvedECore
+        )
+        let compositeEma = updateCompositeEMA(with: compositeRaw)
+        let activeEma = updateActiveEMA(with: activeRaw)
+
+        return ThermalSnapshot(
+            cpuPeakC: resolvedCPU,
+            cpuECoreMeanC: resolvedECore,
+            gpuPeakC: resolvedGPU,
+            socCompositeRawC: compositeRaw,
+            socEmaC: compositeEma,
+            activeMetricRawC: activeRaw,
+            activeMetricEmaC: activeEma,
+            metricMode: metricMode,
+            chassisC: Self.mean(readings.chassisTemps),
+            batteryC: Self.mean(readings.batteryTemps),
+            systemPowerW: readings.systemPowerW,
+            source: .sm8750Thermal,
             sensorCount: readings.sensorCount,
             pollDurationMs: readings.pollDurationMs,
             timestamp: now
