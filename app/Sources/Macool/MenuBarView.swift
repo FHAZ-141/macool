@@ -218,7 +218,7 @@ struct MenuBarView: View {
         return HStack(spacing: 0) {
             numberColumn(
                 title: "Mac",
-                value: thermal.map { "\(Int($0.activeMetricRawC.rounded()))°" } ?? "--°",
+                value: thermal.map { "\(Int($0.activeMetricEmaC.rounded()))°" } ?? "--°",
                 tint: .indigo
             )
             Divider().frame(height: 28)

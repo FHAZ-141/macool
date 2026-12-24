@@ -110,7 +110,7 @@ private struct Cooler3DSCNViewRepresentable: NSViewRepresentable {
         view.rendersContinuously = false
         view.allowsCameraControl = false
         view.autoenablesDefaultLighting = false
-        view.antialiasingMode = lowPowerMode ? .multisampling2X : .multisampling4X
+        view.antialiasingMode = .none
         view.preferredFramesPerSecond = lowPowerMode ? 30 : 60
         view.isPlaying = false
         view.delegate = coordinator
@@ -206,8 +206,9 @@ private final class DraggableCoolerSCNView: SCNView {
 
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
-        if !isPlaying {
+        if newSize.width > 0, newSize.height > 0, !isPlaying {
             needsDisplay = true
+            layer?.setNeedsDisplay()
         }
     }
 
@@ -687,7 +688,7 @@ private final class Cooler3DStageCoordinator: NSObject, SCNSceneRendererDelegate
 
         if lowPowerChanged, let scnView {
             updatePreferredFrameRate()
-            scnView.antialiasingMode = lowPowerMode ? .multisampling2X : .multisampling4X
+            scnView.antialiasingMode = .none
         }
 
         if resetToken != lastResetToken {
