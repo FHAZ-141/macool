@@ -7,7 +7,7 @@
 [![简体中文](https://img.shields.io/badge/语言-简体中文-111827?style=flat-square)](README.md)
 [![English](https://img.shields.io/badge/Lang-English-2563EB?style=flat-square)](README.en.md)
 
-[![Swift CI](https://github.com/ximmmi/macool/actions/workflows/swift-ci.yml/badge.svg)](https://github.com/ximmmi/macool/actions/workflows/swift-ci.yml)
+[![Swift CI](https://github.com/FHAZ-141/macool/actions/workflows/swift-ci.yml/badge.svg)](https://github.com/FHAZ-141/macool/actions/workflows/swift-ci.yml)
 ![macOS 14+](https://img.shields.io/badge/macOS-14%2B-000000?logo=apple&logoColor=white)
 ![Swift 5.10+](https://img.shields.io/badge/Swift-5.10%2B-F05138?logo=swift&logoColor=white)
 [![License: MIT](https://img.shields.io/badge/License-MIT-2563EB.svg)](LICENSE)
