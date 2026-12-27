@@ -1,9 +1,11 @@
+import AppKit
 import MacoolCore
 import SwiftUI
 
 struct DiagnosticsView: View {
     @ObservedObject var appState: AppState
     @State private var showGear0ConfirmAlert = false
+    @AppStorage(TelemetryLogger.loggingEnabledDefaultsKey) private var telemetryLoggingEnabled = true
 
     private static let readbackDescriptors: [(uuid: String, name: String)] = [
         ("1011", "电源/霍尔开关"),
@@ -35,6 +37,7 @@ struct DiagnosticsView: View {
                     gear0BenchProbeSection
                 }
                 smcSummarySection
+                telemetryLogSection
                 bleEventLogSection
             }
             .padding(24)
@@ -414,6 +417,58 @@ struct DiagnosticsView: View {
                 .lineLimit(1)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    // MARK: - CSV Telemetry Logging
+
+    private var telemetryLogSection: some View {
+        let directory = TelemetryLogger.directoryURL
+        return VStack(alignment: .leading, spacing: 12) {
+            Label("遥测记录 (CSV)", systemImage: "tablecells")
+                .font(.system(size: 14, weight: .semibold))
+
+            Toggle(isOn: $telemetryLoggingEnabled) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("记录遥测数据（CSV）")
+                        .font(.system(size: 12.5, weight: .medium))
+                    Text("每 2 秒采样一次，按天写入日志目录，每 30 行或 60 秒落盘，自动清理 7 天前的文件。")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .toggleStyle(.switch)
+            .tint(.cyan)
+            .onChange(of: telemetryLoggingEnabled) { _, enabled in
+                if !enabled {
+                    TelemetryLogger.shared.flush()
+                }
+            }
+
+            Divider()
+
+            HStack(spacing: 10) {
+                Button {
+                    let dirURL = TelemetryLogger.shared.prepareDirectory()
+                    NSWorkspace.shared.activateFileViewerSelecting([dirURL])
+                } label: {
+                    Label("在访达中显示日志", systemImage: "folder")
+                }
+                .surfaceCapsuleButton(height: 28, horizontalPadding: 12)
+
+                Text(directory.path)
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .textSelection(.enabled)
+
+                Spacer(minLength: 0)
+            }
+        }
+        .padding(18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .surfaceCard(cornerRadius: 20)
     }
 
     // MARK: - Live Hex BLE Event Log

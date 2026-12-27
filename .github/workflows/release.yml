@@ -17,7 +17,7 @@ permissions:
 jobs:
   release:
     name: Build & Publish Macool Release
-    runs-on: macos-15
+    runs-on: macos-26
 
     steps:
       - name: Checkout repository
@@ -47,6 +47,18 @@ jobs:
         working-directory: app
         run: |
           VERSION="${{ steps.ver.outputs.version }}" ./Scripts/build_app.sh
+
+      - name: Verify built SDK is macOS 26 or newer
+        run: |
+          otool -l app/build/Macool.app/Contents/MacOS/Macool | grep -A4 LC_BUILD_VERSION
+          SDK_VER=$(otool -l app/build/Macool.app/Contents/MacOS/Macool \
+            | awk '/cmd LC_BUILD_VERSION/{found=1} found && $1=="sdk"{print $2; exit}')
+          echo "Detected LC_BUILD_VERSION sdk=${SDK_VER}"
+          if [[ -z "${SDK_VER}" ]]; then
+            echo "ERROR: could not read LC_BUILD_VERSION sdk from built binary" >&2
+            exit 1
+          fi
+          awk -v sdk="${SDK_VER}" 'BEGIN { if (sdk + 0 < 26) { print "ERROR: built SDK " sdk " < 26"; exit 1 } }'
 
       - name: Package macOS app archive
         run: |

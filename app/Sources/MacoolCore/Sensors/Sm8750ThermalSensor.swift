@@ -11,6 +11,10 @@ public struct Sm8750ThermalReadings: Sendable, Equatable {
     public let systemPowerW: Double?
     public let sensorCount: Int
     public let pollDurationMs: Double
+    public let cpuSpeedLimitPercent: Int?
+    public let thermalState: Int?
+    public let thermalWarningLevel: Int?
+    public let isThrottling: Bool
 
     public init(
         cpuPCoreTemps: [Double],
@@ -20,7 +24,11 @@ public struct Sm8750ThermalReadings: Sendable, Equatable {
         batteryTemps: [Double],
         systemPowerW: Double?,
         sensorCount: Int,
-        pollDurationMs: Double
+        pollDurationMs: Double,
+        cpuSpeedLimitPercent: Int? = nil,
+        thermalState: Int? = nil,
+        thermalWarningLevel: Int? = nil,
+        isThrottling: Bool = false
     ) {
         self.cpuPCoreTemps = cpuPCoreTemps
         self.cpuECoreTemps = cpuECoreTemps
@@ -30,6 +38,10 @@ public struct Sm8750ThermalReadings: Sendable, Equatable {
         self.systemPowerW = systemPowerW
         self.sensorCount = sensorCount
         self.pollDurationMs = pollDurationMs
+        self.cpuSpeedLimitPercent = cpuSpeedLimitPercent
+        self.thermalState = thermalState
+        self.thermalWarningLevel = thermalWarningLevel
+        self.isThrottling = isThrottling
     }
 }
 
@@ -66,11 +78,30 @@ public final class Sm8750ThermalSensor: @unchecked Sendable {
         defer { lock.unlock() }
 
         guard thermalService != 0 else { return nil }
-        let start = CFAbsoluteTimeGetCurrent()
 
         guard let props = Self.copyProperties(for: thermalService) else {
             return nil
         }
+
+        var batteryProps: [String: Any]?
+        if includeDiagnosticsKeys, batteryService != 0 {
+            batteryProps = Self.copyProperties(for: batteryService)
+        }
+
+        return Self.parse(
+            thermal: props,
+            battery: batteryProps,
+            includeDiagnosticsKeys: includeDiagnosticsKeys
+        )
+    }
+
+    /// Pure decoding of `Sm8750Thermal` / `AppleSmartBattery` property dictionaries into validated readings.
+    static func parse(
+        thermal props: [String: Any],
+        battery batteryProps: [String: Any]?,
+        includeDiagnosticsKeys: Bool
+    ) -> Sm8750ThermalReadings? {
+        let start = CFAbsoluteTimeGetCurrent()
 
         var pCores: [Double] = []
         var eCores: [Double] = []
@@ -96,23 +127,32 @@ public final class Sm8750ThermalSensor: @unchecked Sendable {
             validCount += 1
         }
 
+        // `skin-mC` is cheap to read and is also needed for the compact telemetry snapshot.
+        if let skin = Self.readMilliC(props, key: "skin-mC"), Self.isValidTemperature(skin) {
+            chassis.append(skin)
+            validCount += 1
+        }
+
         if includeDiagnosticsKeys {
-            if let skin = Self.readMilliC(props, key: "skin-mC"), Self.isValidTemperature(skin) {
-                chassis.append(skin)
-                validCount += 1
-            }
-            if batteryService != 0, let battProps = Self.copyProperties(for: batteryService) {
-                if let battC = Self.readCentiC(battProps, key: "Temperature"), Self.isValidTemperature(battC) {
+            if let batteryProps {
+                if let battC = Self.readCentiC(batteryProps, key: "Temperature"), Self.isValidTemperature(battC) {
                     batteries.append(battC)
                     validCount += 1
                 }
-                if let telemetry = battProps["PowerTelemetryData"] as? [String: Any],
+                if let telemetry = batteryProps["PowerTelemetryData"] as? [String: Any],
                    let loadMw = Self.readDouble(telemetry["SystemLoad"]),
                    loadMw.isFinite, loadMw >= 0.0, loadMw <= 250_000.0 {
                     powerW = loadMw / 1000.0
                 }
             }
         }
+
+        let speedLimit = Self.readInt(props["cpu-speed-limit"])
+        let thermalState = Self.readInt(props["thermal-state"])
+        let warningLevel = Self.readInt(props["thermal-warning-level"])
+        let isThrottling = (speedLimit ?? 100) < 100
+            || (warningLevel ?? 0) > 0
+            || (thermalState ?? 0) > 0
 
         let elapsedMs = (CFAbsoluteTimeGetCurrent() - start) * 1000.0
         guard validCount > 0 else { return nil }
@@ -125,7 +165,11 @@ public final class Sm8750ThermalSensor: @unchecked Sendable {
             batteryTemps: batteries,
             systemPowerW: powerW,
             sensorCount: validCount,
-            pollDurationMs: elapsedMs
+            pollDurationMs: elapsedMs,
+            cpuSpeedLimitPercent: speedLimit,
+            thermalState: thermalState,
+            thermalWarningLevel: warningLevel,
+            isThrottling: isThrottling
         )
     }
 
@@ -163,6 +207,10 @@ public final class Sm8750ThermalSensor: @unchecked Sendable {
         default:
             return nil
         }
+    }
+
+    private static func readInt(_ raw: Any?) -> Int? {
+        readDouble(raw).map { Int($0) }
     }
 
     private static func isValidTemperature(_ temp: Double) -> Bool {

@@ -6,6 +6,7 @@ public enum ThermalMetricMode: String, CaseIterable, Codable, Equatable, Hashabl
     case cpuPeak
     case gpuPeak
     case maxCpuGpu
+    case tablet
 
     public var id: String { rawValue }
 
@@ -15,6 +16,7 @@ public enum ThermalMetricMode: String, CaseIterable, Codable, Equatable, Hashabl
         case .cpuPeak: return "CPU 峰值"
         case .gpuPeak: return "GPU 峰值"
         case .maxCpuGpu: return "CPU/GPU 最大值"
+        case .tablet: return "平板持续负载 (max(GPU, E核))"
         }
     }
 
@@ -24,6 +26,7 @@ public enum ThermalMetricMode: String, CaseIterable, Codable, Equatable, Hashabl
         case .cpuPeak: return "CPU 峰值"
         case .gpuPeak: return "GPU 峰值"
         case .maxCpuGpu: return "CPU/GPU 最大"
+        case .tablet: return "平板模式"
         }
     }
 
@@ -37,6 +40,8 @@ public enum ThermalMetricMode: String, CaseIterable, Codable, Equatable, Hashabl
             return gpuPeakC
         case .maxCpuGpu:
             return max(cpuPeakC, gpuPeakC)
+        case .tablet:
+            return max(gpuPeakC, cpuECoreMeanC)
         }
     }
 }
@@ -66,6 +71,7 @@ public struct ThermalSnapshot: Sendable, Equatable {
     public let sensorCount: Int
     public let pollDurationMs: Double
     public let timestamp: Date
+    public let isSystemThrottling: Bool
 
     public init(
         cpuPeakC: Double,
@@ -82,7 +88,8 @@ public struct ThermalSnapshot: Sendable, Equatable {
         source: ThermalSource,
         sensorCount: Int,
         pollDurationMs: Double,
-        timestamp: Date
+        timestamp: Date,
+        isSystemThrottling: Bool = false
     ) {
         self.cpuPeakC = cpuPeakC
         self.cpuECoreMeanC = cpuECoreMeanC
@@ -99,6 +106,7 @@ public struct ThermalSnapshot: Sendable, Equatable {
         self.sensorCount = sensorCount
         self.pollDurationMs = pollDurationMs
         self.timestamp = timestamp
+        self.isSystemThrottling = isSystemThrottling
     }
 }
 
@@ -242,7 +250,8 @@ public final class ThermalMonitor: @unchecked Sendable {
             source: .appleSMC,
             sensorCount: readings.sensorCount,
             pollDurationMs: readings.pollDurationMs,
-            timestamp: now
+            timestamp: now,
+            isSystemThrottling: ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue
         )
     }
 
@@ -279,7 +288,8 @@ public final class ThermalMonitor: @unchecked Sendable {
             source: .iohid,
             sensorCount: readings.sensorCount,
             pollDurationMs: readings.pollDurationMs,
-            timestamp: now
+            timestamp: now,
+            isSystemThrottling: ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue
         )
     }
 
@@ -322,7 +332,8 @@ public final class ThermalMonitor: @unchecked Sendable {
             source: .sm8750Thermal,
             sensorCount: readings.sensorCount,
             pollDurationMs: readings.pollDurationMs,
-            timestamp: now
+            timestamp: now,
+            isSystemThrottling: readings.isThrottling
         )
     }
 
@@ -352,7 +363,8 @@ public final class ThermalMonitor: @unchecked Sendable {
             source: .thermalStateFallback,
             sensorCount: 0,
             pollDurationMs: 0.0,
-            timestamp: now
+            timestamp: now,
+            isSystemThrottling: ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue
         )
     }
 

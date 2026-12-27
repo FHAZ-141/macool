@@ -380,6 +380,7 @@ public struct ControllerInput: Sendable {
     public let preset: HumidityPreset
     public let dewPointConfig: DewPointConfig
     public let manualFloorOverrideC: Double?
+    public let systemThrottleActive: Bool
 
     public init(
         socEmaC: Double,
@@ -392,7 +393,8 @@ public struct ControllerInput: Sendable {
         idleBehavior: IdleBehavior = .keepAlive4W,
         preset: HumidityPreset = .conservative21,
         dewPointConfig: DewPointConfig = .default,
-        manualFloorOverrideC: Double? = nil
+        manualFloorOverrideC: Double? = nil,
+        systemThrottleActive: Bool = false
     ) {
         self.socEmaC = socEmaC
         self.plateTempC = plateTempC
@@ -405,6 +407,7 @@ public struct ControllerInput: Sendable {
         self.preset = preset
         self.dewPointConfig = dewPointConfig
         self.manualFloorOverrideC = manualFloorOverrideC
+        self.systemThrottleActive = systemThrottleActive
     }
 }
 
@@ -446,6 +449,7 @@ public struct ControllerOutput: Sendable, Equatable {
 /// Deterministic dual-loop closed-loop controller (outer customizable 9-gear curve + hysteresis + dwell + soak-back; inner dew-point safety clamp).
 public final class CoolingController {
     public static let condensationStepSpacingSeconds: TimeInterval = 10.0
+    public static let throttleBumpSpacingSeconds: TimeInterval = 10.0
     /// Empirical 0x1018=01 firmware AI target ceiling (~15–16°C); below 15°C firmware AI drops TEC to 1–2W fan-only warming.
     public static let firmwareAIFanOnlyRewarmCeilingC: Double = 15.0
     public static let firmwareAIWarmupTripwireWatts: Int = 5
@@ -466,6 +470,7 @@ public final class CoolingController {
     private var pendingSince: Date?
     private var soakBackStartedAt: Date?
     private var lastCondensationActionAt: Date?
+    private var lastThrottleBumpAt: Date?
     private var manualGearCap: Int?
     private var manualBreezeWarmup: Bool = false
 
@@ -492,6 +497,7 @@ public final class CoolingController {
             manualGearCap = nil
             manualBreezeWarmup = false
             lastCondensationActionAt = nil
+            lastThrottleBumpAt = nil
             if newMode == .off {
                 currentStage = .off
                 lastTransitionAt = nil
@@ -890,6 +896,23 @@ public final class CoolingController {
 
             let summary = soakBackStartedAt != nil ? "退坡散余热中 (0档 \(Int(curveConfig.soakBackSeconds))s)" : nil
             return makeAutoOutput(eval: eval, fanLimit: input.fanLimit, customSummary: summary)
+        }
+
+        // 5b. System throttle-aware proactive bump (bypasses step-up debounce/dwell, respects condensation guard, PD cap, and 10s spacing)
+        if input.systemThrottleActive,
+           !eval.blockStepUp,
+           soakBackStartedAt == nil,
+           currentStage >= idleRestingStage,
+           currentStage < maxStage,
+           lastThrottleBumpAt.map({ now.timeIntervalSince($0) >= Self.throttleBumpSpacingSeconds }) ?? true,
+           let next = CoolingStage(rawValue: currentStage.rawValue + 1),
+           CoolingStage.activeStages.contains(next) {
+            currentStage = next
+            lastTransitionAt = now
+            lastThrottleBumpAt = now
+            pendingDirection = nil
+            pendingSince = nil
+            return makeAutoOutput(eval: eval, fanLimit: input.fanLimit, customSummary: "系统降频 · 主动升档 -> \(next.displayName)")
         }
 
         // 6. Normal outer-loop transition evaluation

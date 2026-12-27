@@ -460,6 +460,7 @@ struct CurveEditorView: View {
         case .cpuPeak: return "CPU 峰值"
         case .gpuPeak: return "GPU 峰值"
         case .maxCpuGpu: return "CPU/GPU 最高"
+        case .tablet: return "平板持续负载"
         }
     }
 

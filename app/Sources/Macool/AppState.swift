@@ -1301,6 +1301,7 @@ final class AppState: ObservableObject {
         controlTimer?.cancel()
         controlTimer = nil
         currentControlSchedule = .paused
+        TelemetryLogger.shared.flush()
 
         guard turnOffOnQuit else { return }
         let stopOutput = controller.emergencyStop()
@@ -1433,6 +1434,7 @@ final class AppState: ObservableObject {
         if let power = freshThermal.systemPowerW {
             lines.append("- 整机功耗 (PSTR): \(String(format: "%.2f W", power))")
         }
+        lines.append("- 系统降频: \(freshThermal.isSystemThrottling ? "是" : "否") | 机身温度 (skin): \(freshThermal.chassisC.map { String(format: "%.2f°C", $0) } ?? "N/A")")
         lines.append("- 有效传感器数: \(freshThermal.sensorCount) | 采样耗时: \(String(format: "%.2f ms", freshThermal.pollDurationMs))")
 
         lines.append("")
@@ -1626,6 +1628,7 @@ final class AppState: ObservableObject {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.isSystemSleeping = true
+                TelemetryLogger.shared.flush()
                 self.recomputeControlLoopSchedule()
                 guard self.autoTurnOffOnSleep else { return }
                 let stopOutput = self.controller.emergencyStop()
@@ -1646,6 +1649,7 @@ final class AppState: ObservableObject {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.isSystemSleeping = true
+                TelemetryLogger.shared.flush()
                 self.recomputeControlLoopSchedule()
                 guard self.autoTurnOffOnSleep else { return }
                 let stopOutput = self.controller.emergencyStop()
@@ -1906,7 +1910,8 @@ final class AppState: ObservableObject {
             idleBehavior: idleBehavior,
             preset: activeHumidityPreset,
             dewPointConfig: dewPointConfig,
-            manualFloorOverrideC: activeManualFloorOverride
+            manualFloorOverrideC: activeManualFloorOverride,
+            systemThrottleActive: cachedLatestThermal?.isSystemThrottling ?? false
         )
 
         let output = controller.step(input: input, now: now)
@@ -1926,6 +1931,28 @@ final class AppState: ObservableObject {
                 rpm: telemetry.fanRPM
             )
             appendHistoryPoint(point)
+            let thermal = cachedLatestThermal
+            TelemetryLogger.shared.append(
+                TelemetryRecord(
+                    timestamp: now,
+                    metricEmaC: thermal?.activeMetricEmaC,
+                    metricRawC: thermal?.activeMetricRawC,
+                    cpuPCoreC: thermal?.cpuPeakC,
+                    cpuECoreMeanC: thermal?.cpuECoreMeanC,
+                    gpuPeakC: thermal?.gpuPeakC,
+                    skinC: thermal?.chassisC,
+                    batteryC: thermal?.batteryC,
+                    systemPowerW: thermal?.systemPowerW,
+                    throttling: thermal?.isSystemThrottling,
+                    plateC: plateTempC,
+                    floorC: output.dewPointEvaluation.effectiveFloorC,
+                    stage: output.stage.displayName,
+                    gear: output.targetGear,
+                    coolerWatts: telemetry.watts,
+                    rpm: telemetry.fanRPM,
+                    source: thermal?.source.rawValue
+                )
+            )
         }
 
         persistDeviceVersionsIfNeeded(telemetry: telemetry)
