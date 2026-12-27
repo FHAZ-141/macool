@@ -150,9 +150,39 @@ public final class Sm8750ThermalSensor: @unchecked Sendable {
         let speedLimit = Self.readInt(props["cpu-speed-limit"])
         let thermalState = Self.readInt(props["thermal-state"])
         let warningLevel = Self.readInt(props["thermal-warning-level"])
+
+        let coolingStateActive = (Self.readInt(props["cpu0-cooling-state"]) ?? 0) > 0
+            || (Self.readInt(props["cpu1-cooling-state"]) ?? 0) > 0
+            || (Self.readInt(props["gpu-cooling-state"]) ?? 0) > 0
+
+        let cpu0CeilingCapped = Self.isCeilingCapped(
+            ceiling: Self.readInt(props["cpu0-ceiling-khz"]),
+            maxFreq: Self.readInt(props["cpu0-max-khz"])
+        )
+        let cpu1CeilingCapped = Self.isCeilingCapped(
+            ceiling: Self.readInt(props["cpu1-ceiling-khz"]),
+            maxFreq: Self.readInt(props["cpu1-max-khz"])
+        )
+
+        let cpu0HardwareThrottled = Self.isHardwareFreqThrottled(
+            tempC: eCores.max(),
+            demandKHz: Self.readInt(props["cpu0-demand-khz"]),
+            currentKHz: Self.readInt(props["cpu0-current-khz"])
+        )
+        let cpu1HardwareThrottled = Self.isHardwareFreqThrottled(
+            tempC: pCores.max(),
+            demandKHz: Self.readInt(props["cpu1-demand-khz"]),
+            currentKHz: Self.readInt(props["cpu1-current-khz"])
+        )
+
         let isThrottling = (speedLimit ?? 100) < 100
             || (warningLevel ?? 0) > 0
             || (thermalState ?? 0) > 0
+            || coolingStateActive
+            || cpu0CeilingCapped
+            || cpu1CeilingCapped
+            || cpu0HardwareThrottled
+            || cpu1HardwareThrottled
 
         let elapsedMs = (CFAbsoluteTimeGetCurrent() - start) * 1000.0
         guard validCount > 0 else { return nil }
@@ -215,5 +245,19 @@ public final class Sm8750ThermalSensor: @unchecked Sendable {
 
     private static func isValidTemperature(_ temp: Double) -> Bool {
         temp.isFinite && temp > 10.0 && temp < 115.0
+    }
+
+    private static func isCeilingCapped(ceiling: Int?, maxFreq: Int?) -> Bool {
+        guard let ceiling, let maxFreq, ceiling > 0, maxFreq > 0 else { return false }
+        return ceiling < maxFreq
+    }
+
+    private static func isHardwareFreqThrottled(tempC: Double?, demandKHz: Int?, currentKHz: Int?) -> Bool {
+        guard let tempC, tempC >= 85.0,
+              let demandKHz, let currentKHz,
+              demandKHz > 0, currentKHz > 0 else {
+            return false
+        }
+        return Double(currentKHz) < Double(demandKHz) * 0.90
     }
 }

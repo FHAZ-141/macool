@@ -161,6 +161,45 @@ final class Sm8750SensorTests: XCTestCase {
         XCTAssertTrue(try parse(speed: 100, warning: 0, state: 1).isThrottling)
     }
 
+    func testCoolingStateCeilingAndHardwareFreqThrottleDetection() throws {
+        let base: [String: Any] = [
+            "cpu0-temp-deci-c": 550,
+            "cpu1-temp-deci-c": 600,
+            "cpu-speed-limit": 100,
+            "thermal-warning-level": 0,
+            "thermal-state": 0,
+            "cpu0-max-khz": 3_532_800,
+            "cpu0-ceiling-khz": 3_532_800,
+            "cpu1-max-khz": 4_320_000,
+            "cpu1-ceiling-khz": 4_320_000
+        ]
+
+        // Baseline: not throttling.
+        XCTAssertFalse(try XCTUnwrap(Sm8750ThermalSensor.parse(thermal: base, battery: nil, includeDiagnosticsKeys: false)).isThrottling)
+
+        // Driver cooling state > 0 triggers throttling.
+        var cooling = base
+        cooling["cpu1-cooling-state"] = 1
+        XCTAssertTrue(try XCTUnwrap(Sm8750ThermalSensor.parse(thermal: cooling, battery: nil, includeDiagnosticsKeys: false)).isThrottling)
+
+        // Driver ceiling < max triggers throttling.
+        var capped = base
+        capped["cpu1-ceiling-khz"] = 3_513_600
+        XCTAssertTrue(try XCTUnwrap(Sm8750ThermalSensor.parse(thermal: capped, battery: nil, includeDiagnosticsKeys: false)).isThrottling)
+
+        // Hardware/firmware implicit throttling: hot (>= 85C) + current < 90% of demand.
+        var hwHot = base
+        hwHot["cpu1-temp-deci-c"] = 1030
+        hwHot["cpu1-demand-khz"] = 4_320_000
+        hwHot["cpu1-current-khz"] = 3_513_600
+        XCTAssertTrue(try XCTUnwrap(Sm8750ThermalSensor.parse(thermal: hwHot, battery: nil, includeDiagnosticsKeys: false)).isThrottling)
+
+        // Cool (< 85C) with transient current < demand must NOT false-trigger.
+        var hwCool = hwHot
+        hwCool["cpu1-temp-deci-c"] = 600
+        XCTAssertFalse(try XCTUnwrap(Sm8750ThermalSensor.parse(thermal: hwCool, battery: nil, includeDiagnosticsKeys: false)).isThrottling)
+    }
+
     // MARK: - 5. .tablet metric selection
 
     func testTabletMetricSelectsMaxOfGPUAndECoreMean() {
