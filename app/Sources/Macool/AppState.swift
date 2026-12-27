@@ -233,6 +233,7 @@ final class AppState: ObservableObject {
         static let heroVisualMode = "macool.v7.heroVisualMode"
         static let lowPower3DVisuals = "macool.v7.lowPower3DVisuals"
         static let defaultColorway = "macool.v7.defaultColorway"
+        static let is3DUnsupported = "macool.v8.3dUnsupported"
     }
 
     private static let maxHistorySamples = 150 // 5 minutes at 2s intervals
@@ -438,6 +439,16 @@ final class AppState: ObservableObject {
         didSet {
             guard !isBootstrapping else { return }
             userDefaults.set(lowPower3DVisuals, forKey: Keys.lowPower3DVisuals)
+        }
+    }
+
+    @Published var didAutoFallbackTo2D: Bool = false
+
+    func handle3DRenderFallback() {
+        userDefaults.set(true, forKey: Keys.is3DUnsupported)
+        didAutoFallbackTo2D = true
+        if heroVisualMode != .compact2D {
+            heroVisualMode = .compact2D
         }
     }
 

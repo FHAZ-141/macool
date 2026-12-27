@@ -265,7 +265,9 @@ struct DeviceOverviewView: View {
                 rpm: telemetry.fanRPM ?? 0,
                 isCooling: appState.isActivelyCooling,
                 isDiablo: appState.isDiabloActive,
-                lowPower3D: appState.lowPower3DVisuals
+                lowPower3D: appState.lowPower3DVisuals,
+                didAutoFallbackTo2D: appState.didAutoFallbackTo2D,
+                on3DRenderFailed: { appState.handle3DRenderFallback() }
             )
             .padding(.top, 2)
 
@@ -926,6 +928,8 @@ private struct CoolerHeroStageView: View {
     let isCooling: Bool
     let isDiablo: Bool
     let lowPower3D: Bool
+    var didAutoFallbackTo2D: Bool = false
+    var on3DRenderFailed: (() -> Void)? = nil
 
     @State private var resetToken: Int = 0
     @State private var isUserRotated: Bool = false
@@ -978,7 +982,11 @@ private struct CoolerHeroStageView: View {
                 HStack(spacing: 4) {
                     Image(systemName: isShowing3D ? "rotate.3d" : "leaf")
                         .font(.system(size: 9.5, weight: .medium))
-                    Text(isShowing3D ? "拖拽可 360° 旋转 · 双击复位" : "2D 精简视图 · 极低能耗预览")
+                    Text(
+                        isShowing3D
+                            ? "拖拽可 360° 旋转 · 双击复位"
+                            : (didAutoFallbackTo2D ? "当前 GPU 未支持 3D 舞台，已切换为 2D" : "2D 精简视图 · 极低能耗预览")
+                    )
                         .font(.system(size: 10.5))
                         .lineLimit(1)
                 }
@@ -1016,7 +1024,8 @@ private struct CoolerHeroStageView: View {
                 isDiablo: isDiablo,
                 lowPowerMode: lowPower3D,
                 resetToken: resetToken,
-                isUserRotated: $isUserRotated
+                isUserRotated: $isUserRotated,
+                onRenderFailed: on3DRenderFailed
             )
             .frame(width: 226, height: 226)
             .help("拖拽可 360° 旋转 · 双击复位")

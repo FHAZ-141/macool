@@ -16,6 +16,7 @@ struct Cooler3DStageView: View {
     let lowPowerMode: Bool
     let resetToken: Int
     @Binding var isUserRotated: Bool
+    var onRenderFailed: (() -> Void)? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
@@ -29,7 +30,8 @@ struct Cooler3DStageView: View {
         isDiablo: Bool,
         lowPowerMode: Bool,
         resetToken: Int,
-        isUserRotated: Binding<Bool>
+        isUserRotated: Binding<Bool>,
+        onRenderFailed: (() -> Void)? = nil
     ) {
         self.colorway = colorway
         self.rgbModeKind = rgbModeKind
@@ -40,6 +42,7 @@ struct Cooler3DStageView: View {
         self.lowPowerMode = lowPowerMode
         self.resetToken = resetToken
         self._isUserRotated = isUserRotated
+        self.onRenderFailed = onRenderFailed
     }
 
     var body: some View {
@@ -54,7 +57,8 @@ struct Cooler3DStageView: View {
             resetToken: resetToken,
             reduceMotion: reduceMotion,
             colorScheme: colorScheme,
-            isUserRotated: $isUserRotated
+            isUserRotated: $isUserRotated,
+            onRenderFailed: onRenderFailed
         )
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilitySummary)
@@ -83,6 +87,7 @@ private struct Cooler3DSCNViewRepresentable: NSViewRepresentable {
     let reduceMotion: Bool
     let colorScheme: ColorScheme
     @Binding var isUserRotated: Bool
+    let onRenderFailed: (() -> Void)?
 
     func makeCoordinator() -> Cooler3DStageCoordinator {
         Cooler3DStageCoordinator(initialColorway: colorway, initialResetToken: resetToken)
@@ -143,6 +148,39 @@ private struct Cooler3DSCNViewRepresentable: NSViewRepresentable {
         }
 
         coordinator.reevaluatePlaybackState()
+
+        if let onRenderFailed {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak view] in
+                guard let view,
+                      view.window != nil,
+                      view.bounds.width > 0,
+                      view.bounds.height > 0,
+                      view.scene != nil
+                else { return }
+                let img = view.snapshot()
+                guard let tiff = img.tiffRepresentation,
+                      let rep = NSBitmapImageRep(data: tiff)
+                else {
+                    onRenderFailed()
+                    return
+                }
+                let w = rep.pixelsWide
+                let h = rep.pixelsHigh
+                let step = max(1, min(w, h) / 20)
+                var hasVisiblePixel = false
+                outer: for y in stride(from: 0, to: h, by: step) {
+                    for x in stride(from: 0, to: w, by: step) {
+                        if let c = rep.colorAt(x: x, y: y), c.alphaComponent > 0.05 {
+                            hasVisiblePixel = true
+                            break outer
+                        }
+                    }
+                }
+                if !hasVisiblePixel {
+                    onRenderFailed()
+                }
+            }
+        }
 
         return view
     }
@@ -280,6 +318,10 @@ private final class DraggableCoolerSCNView: SCNView {
         // Re-check on next runloop tick in case window occlusionState transitions right after makeKeyAndOrderFront
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
+            if self.bounds.width > 0, self.bounds.height > 0, !self.isPlaying {
+                self.needsDisplay = true
+                self.layer?.setNeedsDisplay()
+            }
             self.onWindowVisibilityChanged?(self.isHostWindowVisible)
             self.onAppActiveChanged?(NSApp.isActive)
         }
