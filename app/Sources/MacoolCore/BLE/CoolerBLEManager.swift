@@ -452,8 +452,34 @@ public final class CoolerBLEManager: NSObject, ObservableObject {
     private static let diagnosticsLogCoalesceInterval: TimeInterval = 0.5
     internal static let scanWindowDurationSeconds: TimeInterval = 7.0
     internal static let firstAttemptUnfilteredFallbackSeconds: TimeInterval = 3.0
-    internal static let scanBackoffSchedule: [TimeInterval] = [10.0, 30.0, 60.0, 120.0]
+    internal static let scanBackoffSchedule: [TimeInterval] = [5.0, 10.0, 15.0, 30.0]
     internal static let discoveryAutoStopSeconds: TimeInterval = 30.0
+    internal static let telemetryWatchdogIntervalSeconds: TimeInterval = 10.0
+    internal static let telemetryWatchdogProbeSeconds: TimeInterval = 20.0
+    internal static let telemetryWatchdogDisconnectSeconds: TimeInterval = 35.0
+
+    internal enum WatchdogAction: Equatable {
+        case ok
+        case probe
+        case disconnect
+    }
+
+    internal static func evaluateWatchdog(
+        lastTelemetryAt: Date?,
+        now: Date,
+        probeThreshold: TimeInterval = 20.0,
+        disconnectThreshold: TimeInterval = 35.0
+    ) -> WatchdogAction {
+        guard let lastTelemetryAt else { return .ok }
+        let silence = now.timeIntervalSince(lastTelemetryAt)
+        if silence >= disconnectThreshold {
+            return .disconnect
+        }
+        if silence >= probeThreshold {
+            return .probe
+        }
+        return .ok
+    }
 
     private let userDefaults: UserDefaults
     private let bleQueue = DispatchQueue(label: "io.github.ximmmi.macool.ble", qos: .utility)
@@ -544,7 +570,14 @@ public final class CoolerBLEManager: NSObject, ObservableObject {
     private var scanWindowWorkItem: DispatchWorkItem?
     private var scanUnfilteredStopWorkItem: DispatchWorkItem?
     private var wakeReconnectWorkItem: DispatchWorkItem?
+    private var telemetryWatchdogTimer: DispatchSourceTimer?
+    public private(set) var lastTelemetryReceivedAt: Date?
     private var ignoredDisconnectPeripheralIDs: Set<UUID> = []
+
+    /// `true` when the user explicitly disconnected and auto-reconnect is intentionally paused.
+    public var isAutoReconnectSuppressed: Bool {
+        suppressAutoReconnectOnDisconnect
+    }
 
     // MARK: Multi-Device Discovery State
 
@@ -1461,7 +1494,7 @@ public final class CoolerBLEManager: NSObject, ObservableObject {
 
         connectionState = .scanning
         let attemptIndex = scanBackoffIndex
-        let allowUnfilteredFallback = (attemptIndex == 0)
+        let allowUnfilteredFallback = true
 
         appendLog(.info, message: "开始 BLE 窗口扫描（服务 UUID 0x4A41，窗口 \(Int(Self.scanWindowDurationSeconds))s，第 \(attemptIndex + 1) 轮）")
         central.scanForPeripherals(
@@ -1653,6 +1686,8 @@ public final class CoolerBLEManager: NSObject, ObservableObject {
     }
 
     private func resetPeripheralSessionState() {
+        stopTelemetryWatchdog()
+        lastTelemetryReceivedAt = nil
         opTimeoutWorkItem?.cancel()
         opTimeoutWorkItem = nil
         nextOpDelayWorkItem?.cancel()
@@ -1744,8 +1779,56 @@ public final class CoolerBLEManager: NSObject, ObservableObject {
         guard peripheral?.state == .connected, !isYieldedToPhone, !isSystemSleeping else { return }
         if connectionState != .ready {
             connectionState = .ready
+            lastTelemetryReceivedAt = Date()
+            startTelemetryWatchdog()
             appendLog(.info, message: "散热器 8 Pro 初始化完成，已就绪（readBackReflectsState=false）")
             onReady?()
+        }
+    }
+
+    private func startTelemetryWatchdog() {
+        stopTelemetryWatchdog()
+        let timer = DispatchSource.makeTimerSource(flags: [], queue: DispatchQueue.main)
+        timer.schedule(
+            deadline: .now() + Self.telemetryWatchdogIntervalSeconds,
+            repeating: Self.telemetryWatchdogIntervalSeconds,
+            leeway: .seconds(2)
+        )
+        timer.setEventHandler { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.checkTelemetryWatchdog()
+            }
+        }
+        timer.resume()
+        telemetryWatchdogTimer = timer
+    }
+
+    private func stopTelemetryWatchdog() {
+        telemetryWatchdogTimer?.cancel()
+        telemetryWatchdogTimer = nil
+    }
+
+    private func checkTelemetryWatchdog(now: Date = Date()) {
+        guard connectionState == .ready, !isSystemSleeping, !isYieldedToPhone else { return }
+        switch Self.evaluateWatchdog(lastTelemetryAt: lastTelemetryReceivedAt, now: now) {
+        case .ok:
+            break
+        case .probe:
+            appendLog(.warn, message: "BLE 遥测静默超过 \(Int(Self.telemetryWatchdogProbeSeconds)) 秒，发送 0x1014 探活")
+            enqueueRead(uuid: RedMagic8ProUUID.coldPlateTemp, tag: .diagnosticRead)
+        case .disconnect:
+            appendLog(.warn, message: "BLE 遥测超过 \(Int(Self.telemetryWatchdogDisconnectSeconds)) 秒无响应，判定链路假死，主动断开并重连")
+            if let central = centralManager, let p = peripheral {
+                ignoredDisconnectPeripheralIDs.insert(p.identifier)
+                if p.state != .disconnected {
+                    central.cancelPeripheralConnection(p)
+                }
+            }
+            resetPeripheralSessionState()
+            connectionState = .disconnected
+            if !suppressAutoReconnectOnDisconnect {
+                scheduleReconnectWithBackoff()
+            }
         }
     }
 
@@ -2049,6 +2132,7 @@ public final class CoolerBLEManager: NSObject, ObservableObject {
     // MARK: Incoming Telemetry & Readback Parsing
 
     private func handleIncomingCharacteristicData(uuid: CBUUID, data: Data, isNotify: Bool, now: Date = Date()) {
+        lastTelemetryReceivedAt = now
         let key = shortUUIDString(uuid)
 
         if !isNotify {

@@ -201,28 +201,43 @@ final class CorePerfTests: XCTestCase {
 
     @MainActor
     func testBoundedScanBackoffScheduleAndReset() {
-        XCTAssertEqual(CoolerBLEManager.scanBackoffSchedule, [10.0, 30.0, 60.0, 120.0])
+        XCTAssertEqual(CoolerBLEManager.scanBackoffSchedule, [5.0, 10.0, 15.0, 30.0])
         XCTAssertEqual(CoolerBLEManager.scanWindowDurationSeconds, 7.0)
         XCTAssertEqual(CoolerBLEManager.discoveryAutoStopSeconds, 30.0)
 
-        XCTAssertEqual(CoolerBLEManager.scanBackoffDelay(forAttempt: 0), 10.0)
-        XCTAssertEqual(CoolerBLEManager.scanBackoffDelay(forAttempt: 1), 30.0)
-        XCTAssertEqual(CoolerBLEManager.scanBackoffDelay(forAttempt: 2), 60.0)
-        XCTAssertEqual(CoolerBLEManager.scanBackoffDelay(forAttempt: 3), 120.0)
-        XCTAssertEqual(CoolerBLEManager.scanBackoffDelay(forAttempt: 4), 120.0)
-        XCTAssertEqual(CoolerBLEManager.scanBackoffDelay(forAttempt: 99), 120.0)
+        XCTAssertEqual(CoolerBLEManager.scanBackoffDelay(forAttempt: 0), 5.0)
+        XCTAssertEqual(CoolerBLEManager.scanBackoffDelay(forAttempt: 1), 10.0)
+        XCTAssertEqual(CoolerBLEManager.scanBackoffDelay(forAttempt: 2), 15.0)
+        XCTAssertEqual(CoolerBLEManager.scanBackoffDelay(forAttempt: 3), 30.0)
+        XCTAssertEqual(CoolerBLEManager.scanBackoffDelay(forAttempt: 4), 30.0)
+        XCTAssertEqual(CoolerBLEManager.scanBackoffDelay(forAttempt: 99), 30.0)
 
         let manager = CoolerBLEManager(startCentralManager: false)
         XCTAssertEqual(manager._testScanBackoffIndex, 0)
+        XCTAssertEqual(manager._testAdvanceScanBackoffForTesting(), 5.0)
         XCTAssertEqual(manager._testAdvanceScanBackoffForTesting(), 10.0)
+        XCTAssertEqual(manager._testAdvanceScanBackoffForTesting(), 15.0)
         XCTAssertEqual(manager._testAdvanceScanBackoffForTesting(), 30.0)
-        XCTAssertEqual(manager._testAdvanceScanBackoffForTesting(), 60.0)
-        XCTAssertEqual(manager._testAdvanceScanBackoffForTesting(), 120.0)
         XCTAssertEqual(manager._testScanBackoffIndex, 4)
 
         manager.resetReconnectBackoffAndRetryIfNeeded()
         XCTAssertEqual(manager._testScanBackoffIndex, 0)
-        XCTAssertEqual(manager._testAdvanceScanBackoffForTesting(), 10.0)
+        XCTAssertEqual(manager._testAdvanceScanBackoffForTesting(), 5.0)
+    }
+
+    @MainActor
+    func testTelemetryWatchdogThresholdsAndTimestampUpdate() {
+        let t0 = Date(timeIntervalSince1970: 7_000_000)
+        XCTAssertEqual(CoolerBLEManager.evaluateWatchdog(lastTelemetryAt: nil, now: t0), .ok)
+        XCTAssertEqual(CoolerBLEManager.evaluateWatchdog(lastTelemetryAt: t0, now: t0.addingTimeInterval(10)), .ok)
+        XCTAssertEqual(CoolerBLEManager.evaluateWatchdog(lastTelemetryAt: t0, now: t0.addingTimeInterval(20)), .probe)
+        XCTAssertEqual(CoolerBLEManager.evaluateWatchdog(lastTelemetryAt: t0, now: t0.addingTimeInterval(34)), .probe)
+        XCTAssertEqual(CoolerBLEManager.evaluateWatchdog(lastTelemetryAt: t0, now: t0.addingTimeInterval(35)), .disconnect)
+
+        let manager = CoolerBLEManager(startCentralManager: false)
+        XCTAssertNil(manager.lastTelemetryReceivedAt)
+        manager._testIngestCharacteristicValue(uuid: RedMagic8ProUUID.wattsNotify, data: Data([0x09]), now: t0)
+        XCTAssertEqual(manager.lastTelemetryReceivedAt, t0)
     }
 
     // MARK: - AppleSMC Diagnostics Key Gating, Lazy IOHID & Thread Safety

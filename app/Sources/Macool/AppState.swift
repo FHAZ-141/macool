@@ -5,6 +5,7 @@ import MacoolCore
 import OSLog
 import ServiceManagement
 import SwiftUI
+import UserNotifications
 
 // MARK: - Navigation & Consumer-Friendly Enums
 
@@ -272,6 +273,14 @@ final class AppState: ObservableObject {
     /// Master Cooling Power Switch (ON = follow activeControlStyle; OFF = stop cooling 0x1011=0x03).
     @Published var isPowerEnabled: Bool {
         didSet {
+            if !isBootstrapping {
+                if !isPowerEnabled {
+                    lastUserPowerOffAt = Date()
+                    activeHardwareCoolingSince = nil
+                } else {
+                    lastUserPowerOffAt = nil
+                }
+            }
             userDefaults.set(isPowerEnabled, forKey: Keys.isPowerEnabled)
             syncControllerModeAndTick()
             recomputeControlLoopSchedule()
@@ -528,6 +537,11 @@ final class AppState: ObservableObject {
     private let includeDiagnosticsKeysFlag = AtomicBoolBox(false)
     private var controlTimer: DispatchSourceTimer?
     private var backgroundActivity: NSObjectProtocol?
+    private var lastUserPowerOffAt: Date?
+    private var activeHardwareCoolingSince: Date?
+    private var wasReadyBeforeDisconnect: Bool = false
+    private var disconnectNotifyWorkItem: DispatchWorkItem?
+    private var hasNotifiedCurrentDisconnect: Bool = false
     private var currentControlSchedule: ControlLoopSchedule = .paused
     private var isMainWindowOpen: Bool = false
     private var isMenuBarPopoverOpen: Bool = false
@@ -677,6 +691,15 @@ final class AppState: ObservableObject {
         installWorkspaceLifecycleHooks()
         syncMenuBarSymbol()
         recomputeControlLoopSchedule()
+
+        if Bundle.main.bundleIdentifier != nil {
+            UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
+        }
+
+        // Post-boot stabilization retry: Bluetooth driver may still be settling right after macOS login.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
+            self?.bleManager.resetReconnectBackoffAndRetryIfNeeded()
+        }
     }
 
     deinit {
@@ -1479,6 +1502,7 @@ final class AppState: ObservableObject {
                 if self.isAnyUIVisible {
                     self.objectWillChange.send()
                 }
+                self.handleConnectionStateTransition(newState)
                 self.syncMenuBarSymbol(connectionState: newState)
                 self.recomputeControlLoopSchedule(connectionState: newState)
             }
@@ -1492,6 +1516,7 @@ final class AppState: ObservableObject {
                 if self.isAnyUIVisible {
                     self.objectWillChange.send()
                 }
+                self.reconcileHardwareCoolingState(with: newTelemetry)
                 self.syncMenuBarSymbol(telemetry: newTelemetry)
 
                 if newTelemetry.firmwareVersion != nil || newTelemetry.hardwareVersion != nil {
@@ -1628,6 +1653,98 @@ final class AppState: ObservableObject {
         }
     }
 
+    private func handleConnectionStateTransition(_ newState: BLEConnectionState) {
+        if newState == .ready {
+            wasReadyBeforeDisconnect = true
+            hasNotifiedCurrentDisconnect = false
+            disconnectNotifyWorkItem?.cancel()
+            disconnectNotifyWorkItem = nil
+            return
+        }
+
+        if !newState.isConnected {
+            activeHardwareCoolingSince = nil
+        }
+
+        if newState == .disconnected,
+           wasReadyBeforeDisconnect,
+           !isSystemSleeping,
+           !bleManager.isYieldedToPhone,
+           !bleManager.isAutoReconnectSuppressed,
+           !hasNotifiedCurrentDisconnect
+        {
+            disconnectNotifyWorkItem?.cancel()
+            let item = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                guard self.bleManager.connectionState != .ready,
+                      !self.isSystemSleeping,
+                      !self.bleManager.isYieldedToPhone,
+                      !self.bleManager.isAutoReconnectSuppressed,
+                      !self.hasNotifiedCurrentDisconnect
+                else { return }
+                self.hasNotifiedCurrentDisconnect = true
+                self.postDisconnectNotification()
+            }
+            disconnectNotifyWorkItem = item
+            DispatchQueue.main.asyncAfter(deadline: .now() + 15.0, execute: item)
+        } else if newState == .yieldedToPhone || newState == .sleeping {
+            disconnectNotifyWorkItem?.cancel()
+            disconnectNotifyWorkItem = nil
+        }
+    }
+
+    private func postDisconnectNotification() {
+        guard Bundle.main.bundleIdentifier != nil else { return }
+        let content = UNMutableNotificationContent()
+        content.title = "红魔散热器已断开连接"
+        content.body = "Macool 正在后台自动尝试重连，请检查散热器供电或蓝牙状态。"
+        content.sound = .default
+        let request = UNNotificationRequest(
+            identifier: "io.github.ximmmi.macool.ble.disconnected",
+            content: content,
+            trigger: nil
+        )
+        UNUserNotificationCenter.current().add(request)
+    }
+
+    private func reconcileHardwareCoolingState(with telemetry: CoolerTelemetry, now: Date = Date()) {
+        guard bleManager.connectionState == .ready,
+              !isSystemSleeping,
+              !bleManager.isRunningGear0Probe
+        else {
+            activeHardwareCoolingSince = nil
+            return
+        }
+
+        let isHardwareActivelyCooling = (telemetry.watts ?? 0) >= 2 && (telemetry.fanRPM ?? 0) >= 500
+        guard isHardwareActivelyCooling else {
+            activeHardwareCoolingSince = nil
+            return
+        }
+
+        if let offAt = lastUserPowerOffAt, now.timeIntervalSince(offAt) < 6.0 {
+            // Allow fan spin-down after an explicit user Power OFF toggle.
+            activeHardwareCoolingSince = nil
+            return
+        }
+
+        if activeHardwareCoolingSince == nil {
+            activeHardwareCoolingSince = now
+            return
+        }
+
+        guard let since = activeHardwareCoolingSince, now.timeIntervalSince(since) >= 4.0 else {
+            return
+        }
+
+        if !isPowerEnabled {
+            isPowerEnabled = true
+        } else if controller.isUserPaused {
+            controller.resumeFromUserPause()
+            tickControlLoop(forceBLE: false)
+        }
+    }
+
     private func installWorkspaceLifecycleHooks() {
         let center = NSWorkspace.shared.notificationCenter
 
@@ -1743,7 +1860,18 @@ final class AppState: ObservableObject {
 
         switch desired {
         case .paused:
-            if let activity = backgroundActivity {
+            let shouldKeepReconnectAlive = !isSystemSleeping
+                && !bleManager.isYieldedToPhone
+                && !bleManager.isAutoReconnectSuppressed
+                && (!savedDevices.isEmpty || bleManager.activePeripheralID != nil)
+            if shouldKeepReconnectAlive {
+                if backgroundActivity == nil {
+                    backgroundActivity = ProcessInfo.processInfo.beginActivity(
+                        options: [.userInitiatedAllowingIdleSystemSleep],
+                        reason: "Macool background BLE reconnect watchdog"
+                    )
+                }
+            } else if let activity = backgroundActivity {
                 ProcessInfo.processInfo.endActivity(activity)
                 backgroundActivity = nil
             }
